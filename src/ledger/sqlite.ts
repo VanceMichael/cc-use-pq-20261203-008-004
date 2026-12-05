@@ -3,6 +3,7 @@ import { canonical, digest, fields, id, integer, object, requireThat } from "../
 import type { Actor, Context, Data } from "../rules.js";
 import { emptyState } from "./state.js";
 import type { State } from "./state.js";
+import { emptySeals } from "../terminal/seals.js";
 
 export interface Write {
   key: string;
@@ -55,7 +56,7 @@ export function decodeWrite(value: unknown): Write {
   };
 }
 
-export function verifySnapshot(snapshot: Snapshot, events: EventRecord[]): string[] {
+export function verifySnapshot(snapshot: Snapshot, events: EventRecord[], stored?: State): string[] {
   let previous = genesis;
   let lastTime = 0;
   const faults: string[] = [];
@@ -70,7 +71,7 @@ export function verifySnapshot(snapshot: Snapshot, events: EventRecord[]): strin
   if (snapshot.revision !== events.length || snapshot.event !== previous || snapshot.at !== lastTime) {
     faults.push("snapshot chain position");
   }
-  if (events.length && events.at(-1)?.state !== digest(snapshot.state)) {
+  if (events.length && events.at(-1)?.state !== digest(stored ?? snapshot.state)) {
     faults.push("snapshot content");
   }
   return faults;
@@ -108,8 +109,21 @@ export class Store {
 
   private snapshot(): Snapshot {
     const row = this.db.prepare("SELECT revision, at, event, state FROM snapshot WHERE singleton=1").get()!;
-    return { revision: Number(row.revision), at: Number(row.at), event: String(row.event),
-      state: JSON.parse(String(row.state)) as State };
+    const state = JSON.parse(String(row.state)) as State;
+    // Ledgers written before the seal register existed keep their original
+    // manifests and checksums; only the new register starts empty. The stored
+    // hash is verified against the state exactly as it was written.
+    state.seals ??= emptySeals();
+    return { revision: Number(row.revision), at: Number(row.at), event: String(row.event), state };
+  }
+
+  private stored(): { snapshot: Snapshot; state: State } {
+    const row = this.db.prepare("SELECT revision, at, event, state FROM snapshot WHERE singleton=1").get()!;
+    const state = JSON.parse(String(row.state)) as State;
+    return {
+      snapshot: { revision: Number(row.revision), at: Number(row.at), event: String(row.event), state },
+      state,
+    };
   }
 
   query<T>(read: (state: State, revision: number, at: number) => T): T {
@@ -156,10 +170,11 @@ export class Store {
   inspect(): { state: State; events: EventRecord[]; faults: string[] } {
     this.db.exec("BEGIN");
     try {
-      const current = this.snapshot();
+      const storedSnapshot = this.stored();
+      const current = storedSnapshot.snapshot;
       const events = this.db.prepare("SELECT hash,body FROM events ORDER BY revision").all()
         .map(row => ({ ...JSON.parse(String(row.body)), hash: String(row.hash) } as EventRecord));
-      const faults = verifySnapshot(current, events);
+      const faults = verifySnapshot(current, events, storedSnapshot.state);
       const saved = this.db.prepare("SELECT scope,key,request,reply FROM receipts").all();
       const byRequest = new Map(saved.map(row => [canonical([row.scope, row.key]), row]));
       for (const entry of events) {
@@ -174,8 +189,10 @@ export class Store {
       if (saved.length !== events.length) {
         faults.push("write receipt count");
       }
+      const present = { ...current.state };
+      present.seals ??= emptySeals();
       this.db.exec("COMMIT");
-      return { state: current.state, events, faults };
+      return { state: present, events, faults };
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;

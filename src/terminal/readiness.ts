@@ -3,8 +3,10 @@ import type { Booking } from "../booking/reservations.js";
 import { allow, digest, fields, id, lookup, scoped, sum } from "../rules.js";
 import type { Context, Data } from "../rules.js";
 import type { State } from "../ledger/state.js";
+import { livePasses, pendingObservations } from "./seals.js";
+import type { SealBook } from "./seals.js";
 
-type Blocker = "inspection" | "placement" | "seal-conflict";
+type Blocker = "inspection" | "placement" | "seal-conflict" | "seal-pending" | "seal-unreturned";
 type Stage = "waiting" | "prepared" | "excluded" | "blocked";
 
 interface Candidate {
@@ -15,6 +17,7 @@ interface Candidate {
   placement?: string;
   clearance?: string;
   seal?: string;
+  pass?: string;
   kg?: number;
   units?: number;
 }
@@ -40,26 +43,48 @@ function inspectCandidate(state: State, booking: Booking): Candidate {
     return { ...body, stage: "blocked", blocker: "placement" };
   }
   return { ...body, stage: "prepared", clearance: approval.hash, placement: placement.hash,
-    seal: note.seal, kg: note.load.kg, units: note.load.units };
+    seal: note.seal, pass: note.sealPass, kg: note.load.kg, units: note.load.units };
 }
 
-function applyConflicts(rows: Candidate[]) {
+function sealBlocker(seals: SealBook, state: State, row: Candidate): Blocker | undefined {
+  if (!row.seal || !row.pass) {
+    return undefined;
+  }
+  const pass = seals.passes[row.pass];
+  if (!pass || seals.byPass[pass.id]) {
+    return "seal-unreturned";
+  }
+  if (livePasses(seals, state.bookings, row.seal).length > 1) {
+    return "seal-conflict";
+  }
+  if (pendingObservations(seals, row.seal).length > 0) {
+    return "seal-pending";
+  }
+  return undefined;
+}
+
+function applyConflicts(rows: Candidate[], seals: SealBook, state: State) {
   const sealCounts = new Map<string, number>();
   for (const row of rows) {
     if (row.seal) {
       sealCounts.set(row.seal, (sealCounts.get(row.seal) ?? 0) + 1);
     }
   }
-  return rows.map(row => row.seal && sealCounts.get(row.seal)! > 1
-    ? { ...row, stage: "blocked" as const, blocker: "seal-conflict" as const }
-    : row);
+  return rows.map(row => {
+    if (!row.seal) {
+      return row;
+    }
+    const blocker = sealCounts.get(row.seal)! > 1 ? "seal-conflict" as const
+      : sealBlocker(seals, state, row);
+    return blocker ? { ...row, stage: "blocked" as const, blocker } : row;
+  });
 }
 
 export function preparation(state: State, slot: Slot) {
   const rows = applyConflicts(Object.values(state.bookings)
     .filter(item => item.slot === slot.id)
     .sort((a, b) => a.id.localeCompare(b.id))
-    .map(item => inspectCandidate(state, item)));
+    .map(item => inspectCandidate(state, item)), state.seals, state);
   const prepared = rows.filter(row => row.stage === "prepared");
   const manifest = state.manifests.bySlot[slot.id];
   const problems = rows.filter(row => row.stage === "blocked");

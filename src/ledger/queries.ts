@@ -6,6 +6,7 @@ import { pending } from "../delivery/mailbox.js";
 import { allow, fields, id, lookup, requireThat, scoped } from "../rules.js";
 import type { Data, Context } from "../rules.js";
 import { bayStatus } from "../terminal/yard.js";
+import { sealHistory, stationSeals } from "../terminal/seals.js";
 import { board, billOutstanding } from "./handover.js";
 import { reviewDeparture } from "../terminal/readiness.js";
 import { portfolio } from "../finance/exceptions.js";
@@ -77,8 +78,36 @@ function deliveryArtifact(state: State, data: Data, ctx: Context): unknown {
   return lookup(state.statements, entry.item, "statement artifact");
 }
 
+function sealStation(state: State, data: Data, ctx: Context) {
+  allow(ctx.actor, "gate", "clerk", "receiver", "planner");
+  fields(data, ["terminal"]);
+  const terminal = data.terminal === undefined ? ctx.actor.scope : id(data.terminal, "terminal");
+  if (ctx.actor.role !== "planner") {
+    scoped(ctx.actor, terminal);
+  }
+  const placements = state.yard.placements;
+  const yards: Record<string, string> = {};
+  for (const key of Object.values(state.yard.byBooking)) {
+    const item = placements[key];
+    if (item && !item.removed) {
+      yards[item.booking] = item.bay;
+    }
+  }
+  return stationSeals(state.seals, state.bookings, state.manifests, yards, terminal, ctx.now);
+}
+
+function sealTrace(state: State, data: Data, ctx: Context) {
+  allow(ctx.actor, "gate", "clerk", "receiver", "planner");
+  fields(data, ["seal"]);
+  return sealHistory(state.seals, state.bookings, state.manifests, id(data.seal, "seal"), ctx);
+}
+
 export function readModel(state: State, command: string, data: Data, ctx: Context): unknown {
   switch (command) {
+    case "seal.station":
+      return sealStation(state, data, ctx);
+    case "seal.trace":
+      return sealTrace(state, data, ctx);
     case "handover.board":
       return board(state, data, ctx);
     case "yard.status":

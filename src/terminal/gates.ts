@@ -5,6 +5,8 @@ import type { Bookings } from "../booking/reservations.js";
 import { allow, available, digest, exactInstant, fields, fingerprint, id, integer,
   lookup, requireThat, scoped, text } from "../rules.js";
 import type { Context, Data } from "../rules.js";
+import { bindPass } from "./seals.js";
+import type { SealBook } from "./seals.js";
 
 export interface GateNote {
   id: string;
@@ -16,6 +18,7 @@ export interface GateNote {
   operator: string;
   load: WindowLoad;
   seal: string;
+  sealPass: string;
   evidence: string;
   estimate: number;
   predecessor?: string;
@@ -31,9 +34,10 @@ export function gateNote(gates: GateBook, booking: string): GateNote {
   return lookup(gates.notes, lookup(gates.byBooking, booking, "gate reference"), "gate note");
 }
 
-export function measure(gates: GateBook, bookings: Bookings, slots: Slots, input: Data, ctx: Context): GateNote {
+export function measure(gates: GateBook, seals: SealBook, bookings: Bookings, slots: Slots, input: Data,
+  ctx: Context): GateNote {
   allow(ctx.actor, "gate");
-  fields(input, ["id", "booking", "revision", "at", "load", "seal", "evidence", "previous"]);
+  fields(input, ["id", "booking", "revision", "at", "load", "seal", "pass", "evidence", "previous"]);
   const key = id(input.id);
   available(gates.notes, key, "gate note");
   const booking = getBooking(bookings, input, ctx);
@@ -55,9 +59,10 @@ export function measure(gates: GateBook, bookings: Bookings, slots: Slots, input
   const load = normalizeLoad(input.load);
   const seal = id(input.seal, "seal");
   const evidence = fingerprint(input.evidence);
+  const sealPass = bindPass(seals, slots, bookings, booking, slot, seal, input.pass, key, evidence, at, ctx);
   const estimate = updateMeasured(booking, slot, bookings, load);
   const terms = { id: key, booking: booking.id, slot: slot.id, at, recordedAt: ctx.now, terminal: slot.origin,
-    operator: ctx.actor.name, load, seal, evidence, estimate, predecessor: previousKey };
+    operator: ctx.actor.name, load, seal, sealPass, evidence, estimate, predecessor: previousKey };
   const note = { ...terms, hash: digest(terms) };
   gates.notes[key] = note;
   gates.byBooking[booking.id] = key;

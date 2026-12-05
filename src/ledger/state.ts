@@ -7,6 +7,8 @@ import type { GateBook, Refusals } from "../terminal/gates.js";
 import type { Decisions } from "../terminal/clearance.js";
 import type { Manifests } from "../terminal/manifests.js";
 import type { Receiving } from "../terminal/receipts.js";
+import type { SealBook } from "../terminal/seals.js";
+import { emptySeals } from "../terminal/seals.js";
 import type { Mailbox } from "../delivery/mailbox.js";
 
 import type { Yard } from "../terminal/yard.js";
@@ -20,6 +22,7 @@ export interface State {
   refusals: Refusals;
   manifests: Manifests;
   receiving: Receiving;
+  seals: SealBook;
   ledger: Ledger;
   statements: Statements;
   mailbox: Mailbox;
@@ -36,6 +39,7 @@ export function emptyState(): State {
     refusals: {},
     manifests: { items: {}, bySlot: {} },
     receiving: { batches: {}, byBooking: {}, resolutions: {} },
+    seals: emptySeals(),
     ledger: { bills: {}, byBooking: {}, credits: {} },
     statements: {},
     mailbox: {},

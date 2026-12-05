@@ -1,6 +1,7 @@
 import { digest } from "../rules.js";
 import { slotLoad } from "../booking/reservations.js";
 import { yardIssues } from "../terminal/yard.js";
+import { availability, returnForPass } from "../terminal/seals.js";
 import type { State } from "./state.js";
 
 export interface Issue {
@@ -102,6 +103,55 @@ function verifyFinancials(state: State, record: Report) {
   }
 }
 
+function verifySeals(state: State, record: Report) {
+  for (const pass of Object.values(state.seals.passes)) {
+    const list = state.seals.bySeal[pass.seal];
+    const slot = state.slots[pass.slot];
+    record("seal pass", pass.id, checkSeal(pass) && list?.includes(pass.id)
+      && state.bookings[pass.booking]?.slot === pass.slot && slot?.origin === pass.terminal);
+  }
+  for (const item of Object.values(state.seals.returns)) {
+    const pass = state.seals.passes[item.pass];
+    record("seal return", item.id, checkSeal(item) && pass?.seal === item.seal
+      && state.seals.byPass[item.pass] === item.id && pass.booking === item.booking);
+  }
+  for (const check of Object.values(state.seals.checks)) {
+    const pass = state.seals.passes[check.pass];
+    const ret = check.ret === undefined ? undefined : state.seals.returns[check.ret];
+    const observation = check.observation === undefined ? undefined
+      : state.seals.observations[check.observation];
+    record("seal check", check.id, checkSeal(check) && pass?.seal === check.seal
+      && (ret === undefined || ret.pass === check.pass)
+      && (observation === undefined || observation.seal === check.seal));
+  }
+  for (const item of Object.values(state.seals.observations)) {
+    record("seal observation", item.id, checkSeal(item) && availability(state.seals, item.seal).passes.length > 0
+      && (item.pass === undefined || state.seals.passes[item.pass]?.seal === item.seal));
+  }
+  for (const [seal, list] of Object.entries(state.seals.bySeal)) {
+    record("seal register", seal, list.length > 0
+      && new Set(list).size === list.length
+      && list.every(key => state.seals.passes[key]?.seal === seal));
+    const passes = list.map(key => state.seals.passes[key]!).filter(Boolean)
+      .sort((a, b) => a.issuedAt - b.issuedAt || a.id.localeCompare(b.id));
+    const open = passes.filter(pass => !state.seals.byPass[pass.id]);
+    const latest = passes.at(-1);
+    if (open.length === 0 && latest) {
+      const ret = returnForPass(state.seals, latest.id);
+      record("seal availability", seal, ret === undefined || availability(state.seals, seal).available);
+    }
+  }
+  for (const [pass, key] of Object.entries(state.seals.byPass)) {
+    record("seal return link", pass, state.seals.returns[key]?.pass === pass);
+  }
+  for (const manifest of Object.values(state.manifests.items)) {
+    for (const row of manifest.rows) {
+      record("manifest seal pass", row.booking, state.seals.passes[row.sealPass]?.seal === row.seal
+        && state.seals.passes[row.sealPass]?.booking === row.booking);
+    }
+  }
+}
+
 export function inspectState(state: State): Issue[] {
   const issues: Issue[] = [];
   const record: Report = (type, key, healthy) => {
@@ -130,6 +180,7 @@ export function inspectState(state: State): Issue[] {
   }
   verifyManifests(state, record);
   verifyReceipts(state, record);
+  verifySeals(state, record);
   verifyFinancials(state, record);
   for (const entry of Object.values(state.mailbox)) {
     const source = entry.topic === "manifest" ? state.manifests.items[entry.item]

@@ -60,8 +60,12 @@ export async function acceptance(): Promise<void> {
     const replay = await accepted(carrier, "booking.reserve", request, true, "book-once");
     assert.equal(replay.revision, booked.revision);
     now += 500;
+    const sealPass = await accepted<{ id: string; seal: string }>(gate, "seal.issue", { id: "seal-for-cargo",
+      seal: "seal-one", booking: "cargo", revision: booked.revision });
     const proof = await accepted<GateNote>(gate, "gate.measure", { id: "scale-1", booking: "cargo",
-      revision: booked.revision, at: now, load: { kg: 760, units: 3 }, seal: "seal-one", evidence: evidence("a") });
+      revision: booked.revision, at: now, load: { kg: 760, units: 3 }, seal: "seal-one",
+      pass: sealPass.result.id, evidence: evidence("a") });
+    assert.equal(proof.result.sealPass, sealPass.result.id);
     const inspection = { id: "inspection-1", booking: "cargo", revision: proof.revision,
       measurement: proof.result.hash, result: "approve", evidence: evidence("b"), reason: "独立检查通过" };
     await accepted(clerk, "gate.inspect", inspection);
@@ -93,6 +97,14 @@ export async function acceptance(): Promise<void> {
     const download = await accepted<{ csv: string; statement: Statement }>(carrier, "statement.get", { id: "close" }, false);
     assert.equal(statement.result.hash, download.result.statement.hash);
     assert.match(download.result.csv, /4625,0,4625/);
+    const station = await accepted<{ items: { pass: string; where: string }[];
+      todo: Record<string, string[]> }>({ ...clerk, scope: "vientiane" }, "seal.station", {}, false);
+    assert.equal(station.result.items[0]?.where, "returned");
+    assert.deepEqual(station.result.todo.unverifiedReturn, []);
+    const trace = await accepted<{ passes: { id: string; booking: string }[] }>(
+      clerk, "seal.trace", { seal: "seal-one" }, false);
+    assert.deepEqual(trace.result.passes.map(pass => pass.booking), ["cargo"]);
+    assert.equal(trace.result.passes[0]?.id, sealPass.result.id);
     const inspected = store.inspect();
     assert.deepEqual(inspected.faults, []);
     console.log(JSON.stringify({
@@ -101,6 +113,7 @@ export async function acceptance(): Promise<void> {
       结算公斤: ruling.result.billable.kg,
       结算金额分: statement.result.due,
       重试回执一致: replay.revision === booked.revision,
+      封签批次: trace.result.passes.length,
       交接待办: Object.keys(inspected.state.mailbox).length,
     }, null, 2));
   } finally {

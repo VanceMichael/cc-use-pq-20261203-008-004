@@ -4,6 +4,7 @@ import { clearanceFor } from "./clearance.js";
 import type { Decisions } from "./clearance.js";
 import { gateNote } from "./gates.js";
 import type { GateBook, Refusals } from "./gates.js";
+import type { SealBook } from "./seals.js";
 import { allow, available, digest, distinct, fields, id, integer,
   lookup, requireThat, scoped, sum } from "../rules.js";
 import type { Context, Data } from "../rules.js";
@@ -13,6 +14,7 @@ export interface ManifestRow {
   consignment: string;
   carrier: string;
   seal: string;
+  sealPass: string;
   load: WindowLoad;
   measurement: string;
   clearance: string;
@@ -44,7 +46,7 @@ export interface Manifests {
 }
 
 export function draftManifest(slot: Slot, bookings: Bookings, gates: GateBook,
-  decisions: Decisions, refusals: Refusals): Pick<Manifest, "rows" | "omissions" | "total"> {
+  decisions: Decisions, refusals: Refusals, seals?: SealBook): Pick<Manifest, "rows" | "omissions" | "total"> {
   const candidates = Object.values(bookings).filter(item => item.slot === slot.id)
     .sort((left, right) => left.id.localeCompare(right.id));
   const rows: ManifestRow[] = [];
@@ -56,8 +58,8 @@ export function draftManifest(slot: Slot, bookings: Bookings, gates: GateBook,
         const approval = clearanceFor(decisions, booking.id, note.hash);
         rows.push({
           booking: booking.id, consignment: booking.consignment, carrier: booking.carrier,
-          load: note.load, seal: note.seal, measurement: note.hash, clearance: approval.hash,
-          priceBook: booking.quote.book,
+          load: note.load, seal: note.seal, sealPass: note.sealPass, measurement: note.hash,
+          clearance: approval.hash, priceBook: booking.quote.book,
         });
         break;
       }
@@ -79,13 +81,19 @@ export function draftManifest(slot: Slot, bookings: Bookings, gates: GateBook,
     }
   }
   distinct(rows.map(row => row.seal), "manifest seal");
+  if (seals) {
+    for (const row of rows) {
+      requireThat(seals.passes[row.sealPass]?.seal === row.seal, "seal-pass-mismatch", row.booking);
+      requireThat(!seals.byPass[row.sealPass], "seal-unreturned", row.sealPass);
+    }
+  }
   const total = { kg: sum(rows.map(row => row.load.kg)), units: sum(rows.map(row => row.load.units)) };
   requireThat(total.kg <= slot.capacityKg && total.units <= slot.capacityUnits, "manifest-capacity", slot.id);
   return { rows, omissions, total };
 }
 
 export function issueManifest(manifests: Manifests, slots: Slots, bookings: Bookings, gates: GateBook,
-  decisions: Decisions, refusals: Refusals, input: Data, ctx: Context): Manifest {
+  decisions: Decisions, refusals: Refusals, seals: SealBook, input: Data, ctx: Context): Manifest {
   allow(ctx.actor, "clerk");
   fields(input, ["id", "slot", "revision"]);
   const key = id(input.id);
@@ -95,7 +103,7 @@ export function issueManifest(manifests: Manifests, slots: Slots, bookings: Book
   requireThat(slot.state !== "closed", "manifest-sealed", slot.id);
   requireThat(slot.revision === integer(input.revision, "slot revision"), "stale-slot", slot.id);
   requireThat(ctx.now >= slot.departs, "departure-too-early", slot.id);
-  const material = draftManifest(slot, bookings, gates, decisions, refusals);
+  const material = draftManifest(slot, bookings, gates, decisions, refusals, seals);
   const body = { ...material, id: key, slot: slot.id, origin: slot.origin, destination: slot.destination,
     issuedAt: ctx.now, issuedBy: ctx.actor.name };
   const manifest = { ...body, hash: digest(body) };

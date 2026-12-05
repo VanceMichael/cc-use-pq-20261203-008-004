@@ -2,6 +2,7 @@ import { allow, fields, id, integer, lookup, requireThat, scoped, sum } from "..
 import type { Context, Data } from "../rules.js";
 import { activeLoad } from "../booking/reservations.js";
 import type { Booking, BookingState } from "../booking/reservations.js";
+import { availability, pendingObservations, returnForPass } from "../terminal/seals.js";
 import type { State } from "./state.js";
 
 const priority: Readonly<Record<BookingState, number>> = {
@@ -54,6 +55,9 @@ export function board(state: State, input: Data, ctx: Context) {
     missingReceipt: [],
     needRuling: [],
     needBill: [],
+    sealReturnUnverified: [],
+    sealObservation: [],
+    sealStillOut: [],
   };
   for (const booking of selected) {
     const receipt = state.receiving.byBooking[booking.id];
@@ -72,6 +76,24 @@ export function board(state: State, input: Data, ctx: Context) {
     if (["received", "denied", "no-show"].includes(booking.state) && slot.state === "closed"
       && !state.ledger.byBooking[booking.id]) {
       actions.needBill!.push(booking.id);
+    }
+    for (const pass of Object.values(state.seals.passes)) {
+      if (pass.booking !== booking.id) {
+        continue;
+      }
+      const ret = returnForPass(state.seals, pass.id);
+      if (ret !== undefined && ret.condition === "arrived" && !availability(state.seals, pass.seal).settled) {
+        actions.sealReturnUnverified!.push(pass.id);
+      }
+      if (booking.state === "departed" && ret === undefined) {
+        actions.sealStillOut!.push(pass.id);
+      }
+    }
+  }
+  for (const observation of Object.values(state.seals.observations)) {
+    if (!Object.values(state.seals.checks).some(check => check.observation === observation.id)
+      && pendingObservations(state.seals, observation.seal).length > 0) {
+      actions.sealObservation!.push(observation.id);
     }
   }
   const manifestKey = state.manifests.bySlot[slot.id];

@@ -9,6 +9,7 @@ import { sampleRates, sampleSlot } from "../src/operations/acceptance.js";
 import type { Booking } from "../src/booking/reservations.js";
 import type { GateNote } from "../src/terminal/gates.js";
 import type { Manifest } from "../src/terminal/manifests.js";
+import type { SealPass } from "../src/terminal/seals.js";
 
 export class Session {
   now = base;
@@ -50,6 +51,29 @@ export class Session {
       id: note, booking: id, revision, at: this.now, load: { kg, units },
       seal: "seal-" + id, evidence: evidence("a"), previous,
     });
+  }
+
+  issueSeal(booking: string, revision: number, seal = "seal-" + booking, id?: string) {
+    return this.command<SealPass>(gate, "seal.issue",
+      { id: id ?? "issue-" + booking, seal, booking, revision: revision });
+  }
+
+  reuseSeal(booking: string, revision: number, seal: string, previous: string, id?: string) {
+    return this.command<SealPass>(gate, "seal.reuse",
+      { id: id ?? "reuse-" + booking, seal, booking, revision, previous });
+  }
+
+  weighWith(booking: string, revision: number, seal: string, pass: string, kg: number,
+    units: number, previous?: string, suffix = "1") {
+    return this.command<GateNote>(gate, "gate.measure", {
+      id: "scale-" + booking + "-" + suffix, booking, revision, at: this.now, load: { kg, units },
+      seal, pass, evidence: evidence("a"), previous,
+    });
+  }
+
+  reclaim(booking: string, pass: string, condition: string, evidenceSeed = "e") {
+    return this.command(gate, "seal.receive", { id: "return-" + booking + "-" + pass,
+      pass, condition, evidence: evidence(evidenceSeed) });
   }
 
   approve(booking: string, note: ReturnType<Session["weigh"]>, outcome = "approve") {

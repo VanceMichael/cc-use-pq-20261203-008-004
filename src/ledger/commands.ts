@@ -7,6 +7,7 @@ import { measure, deny } from "../terminal/gates.js";
 import { inspect } from "../terminal/clearance.js";
 import { issueManifest } from "../terminal/manifests.js";
 import { recordReceipt, resolveReceipt } from "../terminal/receipts.js";
+import { issueSeal, observeSeal, returnSeal, verifySeal } from "../terminal/seals.js";
 import { acknowledge, claim, delay, enqueue } from "../delivery/mailbox.js";
 import { reviewDeparture } from "../terminal/readiness.js";
 import { id, requireThat } from "../rules.js";
@@ -41,12 +42,23 @@ export function apply(state: State, command: string, input: Data, ctx: Context):
       return clearBay(state.yard, input, ctx);
     case "gate.measure":
       preventStagedChange(state.yard, id(input.booking));
-      return measure(state.gates, state.bookings, state.slots, input, ctx);
+      return measure(state.gates, state.seals, state.bookings, state.slots, input, ctx);
     case "gate.deny":
       preventStagedChange(state.yard, id(input.booking));
       return deny(state.gates, state.refusals, state.bookings, state.slots, input, ctx);
     case "gate.inspect":
       return inspect(state.decisions, state.gates, state.bookings, state.slots, input, ctx);
+    case "seal.issue":
+      return issueSeal(state.seals, state.slots, state.bookings, input, ctx);
+    case "seal.reuse":
+      return issueSeal(state.seals, state.slots, state.bookings, input, ctx, true);
+    case "seal.receive":
+      return returnSeal(state.seals, state.slots, state.bookings, state.manifests, state.receiving,
+        input, ctx);
+    case "seal.observe":
+      return observeSeal(state.seals, input, ctx);
+    case "seal.verify":
+      return verifySeal(state.seals, state.slots, state.bookings, input, ctx);
     case "manifest.issue": {
       const { token, ...payload } = input;
       if (token !== undefined) {
@@ -54,19 +66,19 @@ export function apply(state: State, command: string, input: Data, ctx: Context):
         requireThat(token === preview.token, "departure-preview-stale", preview.slot);
       }
       const manifest = issueManifest(state.manifests, state.slots, state.bookings, state.gates, state.decisions,
-        state.refusals, payload, ctx);
+        state.refusals, state.seals, payload, ctx);
       loadTrain(state.yard, manifest.rows, ctx);
       enqueue(state.mailbox, "manifest", manifest.id, manifest.destination, manifest.hash, ctx);
       return manifest;
     }
     case "receipt.record": {
-      const receipt = recordReceipt(state.receiving, state.manifests, state.bookings, input, ctx);
+      const receipt = recordReceipt(state.receiving, state.manifests, state.bookings, state.seals, input, ctx);
       const manifest = state.manifests.items[receipt.manifest]!;
       enqueue(state.mailbox, "receipt", receipt.id, manifest.origin, receipt.hash, ctx);
       return receipt;
     }
     case "receipt.resolve":
-      return resolveReceipt(state.receiving, state.manifests, state.bookings, input, ctx);
+      return resolveReceipt(state.receiving, state.manifests, state.bookings, state.seals, input, ctx);
     case "bill.issue":
       return generateBill(state.ledger, state.slots, state.bookings, state.manifests, state.receiving,
         state.refusals, input, ctx);

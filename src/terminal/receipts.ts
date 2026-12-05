@@ -6,12 +6,15 @@ import { normalizeLoad } from "../booking/calendar.js";
 import type { WindowLoad } from "../booking/calendar.js";
 import { findManifestRow } from "./manifests.js";
 import type { Manifests, Manifest, ManifestRow } from "./manifests.js";
+import { confirmArrival, recordArrival } from "./seals.js";
+import type { SealBook } from "./seals.js";
 
 export interface ReceiptRow {
   booking: string;
   manifest: string;
-  measured: WindowLoad;
   seal: string;
+  sealPass: string;
+  measured: WindowLoad;
   status: "matched" | "disputed";
   explanation?: string;
   evidence: string;
@@ -50,9 +53,10 @@ function compare(expected: ManifestRow, measured: WindowLoad, seal: string): boo
   return seal === expected.seal && measured.kg === expected.load.kg && measured.units === expected.load.units;
 }
 
-function decodeRow(raw: unknown, manifest: Manifest, bookings: Bookings, receiving: Receiving, ctx: Context) {
+function decodeRow(raw: unknown, manifest: Manifest, bookings: Bookings, receiving: Receiving,
+  seals: SealBook, ctx: Context) {
   const item = object(raw, "receipt row");
-  fields(item, ["booking", "at", "load", "seal", "evidence", "explanation"]);
+  fields(item, ["booking", "at", "load", "seal", "pass", "evidence", "explanation"]);
   const key = id(item.booking, "booking");
   available(receiving.byBooking, key, "booking receipt");
   const booking = lookup(bookings, key, "booking");
@@ -60,18 +64,26 @@ function decodeRow(raw: unknown, manifest: Manifest, bookings: Bookings, receivi
   const expected = findManifestRow(manifest, key);
   const measured = normalizeLoad(item.load);
   const seal = id(item.seal, "seal");
+  // The pass is taken from the manifest line for this consignment; it can never
+  // be taken from whatever consignment currently holds the number.
+  requireThat(seals.passes[expected.sealPass] !== undefined, "seal-pass-mismatch", key);
+  requireThat(!seals.byPass[expected.sealPass], "seal-historically-returned", expected.sealPass);
+  if (item.pass !== undefined) {
+    requireThat(item.pass === expected.sealPass, "seal-version", "receipt cites another pass", 400);
+  }
   const at = exactInstant(item.at, ctx.now);
   requireThat(at >= manifest.issuedAt, "receipt-time", "handoff must follow manifest");
   const status = compare(expected, measured, seal) ? "matched" : "disputed";
   const explanation = status === "disputed" ? text(item.explanation, "difference reason") : undefined;
   const body = {
-    booking: key, manifest: manifest.id, measured, seal, status, explanation,
+    booking: key, manifest: manifest.id, seal, sealPass: expected.sealPass, measured, status, explanation,
     evidence: fingerprint(item.evidence), at, recordedBy: ctx.actor.name,
   } as const;
   return { ...body, hash: digest(body) };
 }
 
-export function recordReceipt(receiving: Receiving, manifests: Manifests, bookings: Bookings, input: Data, ctx: Context) {
+export function recordReceipt(receiving: Receiving, manifests: Manifests, bookings: Bookings,
+  seals: SealBook, input: Data, ctx: Context) {
   allow(ctx.actor, "receiver");
   fields(input, ["id", "manifest", "hash", "rows"]);
   const key = id(input.id);
@@ -79,7 +91,7 @@ export function recordReceipt(receiving: Receiving, manifests: Manifests, bookin
   const manifest = lookup(manifests.items, id(input.manifest), "manifest");
   scoped(ctx.actor, manifest.destination);
   requireThat(manifest.hash === input.hash, "manifest-version", manifest.id);
-  const rows = list(input.rows, "receipts", raw => decodeRow(raw, manifest, bookings, receiving, ctx));
+  const rows = list(input.rows, "receipts", raw => decodeRow(raw, manifest, bookings, receiving, seals, ctx));
   distinct(rows.map(row => row.booking), "received booking");
   const body = { id: key, manifest: manifest.id, terminal: manifest.destination, at: ctx.now, rows };
   const batch = { ...body, hash: digest(body) };
@@ -90,6 +102,7 @@ export function recordReceipt(receiving: Receiving, manifests: Manifests, bookin
       bookings[row.booking]!.state = "received";
     }
     bookings[row.booking]!.revision = ctx.revision;
+    recordArrival(seals, manifests, manifest.id, row);
   });
   return batch;
 }
@@ -102,7 +115,8 @@ export function receiptFor(receiving: Receiving, booking: string): ReceiptRow {
   return row;
 }
 
-export function resolveReceipt(receiving: Receiving, manifests: Manifests, bookings: Bookings, input: Data, ctx: Context) {
+export function resolveReceipt(receiving: Receiving, manifests: Manifests, bookings: Bookings,
+  seals: SealBook, input: Data, ctx: Context) {
   allow(ctx.actor, "clerk");
   fields(input, ["booking", "receipt", "basis", "evidence", "reason"]);
   const key = id(input.booking, "booking");
@@ -121,6 +135,14 @@ export function resolveReceipt(receiving: Receiving, manifests: Manifests, booki
     recordedBy: ctx.actor.name, at: ctx.now };
   const decision = { ...body, hash: digest(body) };
   receiving.resolutions[key] = decision;
+  if (source === "destination") {
+    // Accepting the destination readings confirms that leg's return, but only
+    // for the pass on this manifest line.
+    const pass = seals.passes[receipt.sealPass];
+    if (pass) {
+      confirmArrival(seals, pass, evidence, ctx.actor.name, ctx.now);
+    }
+  }
   const booking = lookup(bookings, key, "booking");
   booking.state = "received";
   booking.revision = ctx.revision;
